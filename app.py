@@ -1,10 +1,13 @@
 import json
-import joblib
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from xgboost import DMatrix, XGBClassifier
 
+from bnpl.data import CATEGORIES, build_features, load_data
+from bnpl.train import METRICS_PATH, MODEL_PATH
 
 # =========================================================
 # PAGE CONFIG
@@ -243,32 +246,25 @@ footer {visibility: hidden;}
 # =========================================================
 @st.cache_resource
 def load_model():
-    return joblib.load("best_bnpl_model.pkl")
+    model = XGBClassifier()
+    model.load_model(MODEL_PATH)
+    return model
 
 
 @st.cache_data
-def load_features():
-    with open("feature_columns.json", "r", encoding="utf-8") as f:
-        return json.load(f)
+def load_dataset():
+    return load_data()
 
 
 @st.cache_data
-def load_data():
-    return pd.read_csv("BNPL_dataset.csv")
+def load_report():
+    return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
 
 
-try:
-    model = load_model()
-    feature_columns = load_features()
-except Exception as e:
-    st.error("Failed to load model or feature columns.")
-    st.exception(e)
-    st.stop()
-
-try:
-    df = load_data()
-except Exception:
-    df = None
+model = load_model()
+df = load_dataset()
+report = load_report()
+feature_columns = report["features"]
 
 
 # =========================================================
@@ -284,29 +280,24 @@ def clean_feature_name(name):
     )
 
 
-def get_base_model(model):
-    if hasattr(model, "named_steps"):
-        return model.named_steps.get("model", model)
-    return model
-
-
 def get_model_importance(model, feature_columns):
-    base_model = get_base_model(model)
-
-    if hasattr(base_model, "feature_importances_"):
-        values = base_model.feature_importances_
-    elif hasattr(base_model, "coef_"):
-        values = np.abs(base_model.coef_[0])
-    else:
-        values = np.ones(len(feature_columns))
-
     importance_df = pd.DataFrame({
-        "Feature": feature_columns,
         "Feature Name": [clean_feature_name(x) for x in feature_columns],
-        "Importance": values
+        "Importance": model.feature_importances_,
     })
-
     return importance_df.sort_values("Importance", ascending=False)
+
+
+def explain_prediction(model, row):
+    """Exact SHAP values (log-odds) for one customer, from XGBoost itself."""
+    contributions = model.get_booster().predict(DMatrix(row), pred_contribs=True)[0]
+    impact = pd.DataFrame({
+        "Feature Name": [clean_feature_name(x) for x in row.columns],
+        "Impact": contributions[:-1],  # the last value is the model's base rate
+    })
+    impact["Direction"] = np.where(impact["Impact"] > 0, "Higher Risk", "Lower Risk")
+    order = impact["Impact"].abs().sort_values(ascending=False).index
+    return impact.loc[order]
 
 
 def style_chart(fig, height=420, left_margin=130, bottom_margin=100):
@@ -334,12 +325,6 @@ def style_chart(fig, height=420, left_margin=130, bottom_margin=100):
     return fig
 
 
-def predict_probability(model, input_data):
-    if hasattr(model, "predict_proba"):
-        return model.predict_proba(input_data)[0][1]
-    return float(model.predict(input_data)[0])
-
-
 # =========================================================
 # SIDEBAR
 # =========================================================
@@ -362,7 +347,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### Model Information")
     st.write("Model Type")
-    st.write(type(get_base_model(model)).__name__)
+    st.write(report["final_model"])
     st.write("Dataset")
     st.write("BNPL Dataset")
     st.write("Version")
@@ -401,10 +386,10 @@ if df is not None and page in ["Dashboard", "Analytics"]:
         ("⚠️ Default Rate", f"{default_rate:.2f}%"),
         ("💳 Avg Credit Score", f"{avg_credit:.0f}"),
         ("💰 Avg Income", f"${avg_income:,.0f}"),
-        ("🚨 High Risk Customers", f"{high_risk:,}")
+        ("🚨 Customers Who Defaulted", f"{high_risk:,}")
     ]
 
-    for col, (label, value) in zip([k1, k2, k3, k4, k5], kpis):
+    for col, (label, value) in zip([k1, k2, k3, k4, k5], kpis, strict=True):
         with col:
             st.markdown(
                 f"""
@@ -439,217 +424,52 @@ if page in ["Dashboard", "Prediction", "Explainable AI"]:
             c1, c2 = st.columns(2)
 
             with c1:
-                monthly_income = st.number_input("Monthly Income", value=5000.0)
+                monthly_income = st.number_input("Monthly Income", min_value=1.0, value=24000.0)
                 credit_score = st.number_input("Credit Score", 300, 850, 650)
-                debt_to_income_ratio = st.number_input("Debt to Income Ratio", value=0.30)
-                missed_payments = st.number_input("Missed Payments", value=0)
+                missed_payments = st.number_input("Missed Payments", min_value=0, value=0)
 
             with c2:
-                purchase_amount = st.number_input("Purchase Amount", value=500.0)
-                bnpl_installments = st.selectbox("BNPL Installments", [1, 2, 3, 4, 6, 8, 10, 12], index=3)
-                repayment_delay_days = st.number_input("Repayment Delay Days", value=0)
-                app_usage_frequency = st.number_input("App Usage Frequency", value=10.0)
+                purchase_amount = st.number_input("Purchase Amount", min_value=1.0, value=2000.0)
+                bnpl_installments = st.selectbox("BNPL Installments", [3, 6, 9, 12], index=1)
+                repayment_delay_days = st.number_input("Repayment Delay Days", min_value=0, value=0)
+                app_usage_frequency = st.number_input("App Usage Frequency", 1.0, 10.0, 5.5)
 
-            with st.expander("Advanced customer details"):
-                c3, c4, c5 = st.columns(3)
-
+            with st.expander("Employment and purchase details"):
+                c3, c4 = st.columns(2)
                 with c3:
-                    age = st.number_input("Age", 18, 80, 30)
-                    employment_type = st.selectbox(
-                        "Employment Type",
-                        ["Employed", "Self-Employed", "Student", "Unemployed"]
-                    )
-
+                    employment_type = st.selectbox("Employment Type", CATEGORIES["employment_type"])
                 with c4:
-                    location = st.selectbox(
-                        "Location",
-                        ["Australia", "Canada", "Germany", "India", "UK", "USA"]
-                    )
-                    product_category = st.selectbox(
-                        "Product Category",
-                        ["Beauty", "Electronics", "Fashion", "Home", "Sports"]
-                    )
+                    product_category = st.selectbox("Product Category", CATEGORIES["product_category"])
 
-                with c5:
-                    customer_segment = st.selectbox(
-                        "Customer Segment",
-                        ["Low Risk", "Medium Risk", "High Risk"]
-                    )
-                    transaction_date = st.date_input("Transaction Date")
+            debt_to_income_ratio = purchase_amount / max(monthly_income, 1)
+            st.caption(f"Debt-to-income ratio (purchase ÷ monthly income): {debt_to_income_ratio:.2f}")
 
-            risk_score = 0.50
-            predict_button = st.button("Predict Risk")
+    customer = pd.DataFrame([{
+        "monthly_income": monthly_income,
+        "credit_score": credit_score,
+        "purchase_amount": purchase_amount,
+        "bnpl_installments": bnpl_installments,
+        "repayment_delay_days": repayment_delay_days,
+        "missed_payments": missed_payments,
+        "app_usage_frequency": app_usage_frequency,
+        "debt_to_income_ratio": debt_to_income_ratio,
+        "employment_type": employment_type,
+        "product_category": product_category,
+    }])
+    input_data = build_features(customer)[feature_columns]
+    probability = float(model.predict_proba(input_data)[0, 1])
+    impact_df = explain_prediction(model, input_data)
 
-    input_data = pd.DataFrame({
-        "age": [age],
-        "monthly_income": [monthly_income],
-        "credit_score": [credit_score],
-        "purchase_amount": [purchase_amount],
-        "bnpl_installments": [bnpl_installments],
-        "repayment_delay_days": [repayment_delay_days],
-        "missed_payments": [missed_payments],
-        "app_usage_frequency": [app_usage_frequency],
-        "debt_to_income_ratio": [debt_to_income_ratio],
-        "risk_score": [risk_score],
-        "transaction_month": [transaction_date.month],
-        "transaction_year": [transaction_date.year],
-        "transaction_day": [transaction_date.day],
-        "employment_type_Self-Employed": [1 if employment_type == "Self-Employed" else 0],
-        "employment_type_Student": [1 if employment_type == "Student" else 0],
-        "employment_type_Unemployed": [1 if employment_type == "Unemployed" else 0],
-        "product_category_Electronics": [1 if product_category == "Electronics" else 0],
-        "product_category_Fashion": [1 if product_category == "Fashion" else 0],
-        "product_category_Home": [1 if product_category == "Home" else 0],
-        "product_category_Sports": [1 if product_category == "Sports" else 0],
-        "location_Canada": [1 if location == "Canada" else 0],
-        "location_Germany": [1 if location == "Germany" else 0],
-        "location_India": [1 if location == "India" else 0],
-        "location_UK": [1 if location == "UK" else 0],
-        "location_USA": [1 if location == "USA" else 0],
-        "customer_segment_Low Risk": [1 if customer_segment == "Low Risk" else 0],
-        "customer_segment_Medium Risk": [1 if customer_segment == "Medium Risk" else 0],
-    })
-
-    for col in feature_columns:
-        if col not in input_data.columns:
-            input_data[col] = 0
-
-    input_data = input_data[feature_columns]
-
-    probability = predict_probability(model, input_data)
-
-    # =========================================================
-    # BUSINESS RULE ADJUSTMENT + EXPLANATION
-    # =========================================================
-
-    base_probability = probability
-    explanations = []
-
-    purchase_income_ratio = purchase_amount / max(monthly_income, 1)
-    installment_amount = purchase_amount / max(bnpl_installments, 1)
-    installment_income_ratio = installment_amount / max(monthly_income, 1)
-
-    risk_adjustment = 0
-
-    if monthly_income < 500:
-        risk_adjustment += 0.25
-        explanations.append("Very low monthly income increased default risk.")
-
-    if purchase_income_ratio > 1:
-        risk_adjustment += 0.25
-        explanations.append(
-            f"Purchase amount is {purchase_income_ratio:.1f}× higher than monthly income."
-        )
-    elif purchase_income_ratio > 0.5:
-        risk_adjustment += 0.15
-        explanations.append("Purchase amount is high compared to monthly income.")
-    elif purchase_income_ratio > 0.3:
-        risk_adjustment += 0.08
-        explanations.append("Purchase amount is moderately high compared to monthly income.")
-
-    if installment_income_ratio > 0.5:
-        risk_adjustment += 0.20
-        explanations.append("Installment amount consumes more than 50% of monthly income.")
-    elif installment_income_ratio > 0.3:
-        risk_adjustment += 0.10
-        explanations.append("Installment amount consumes more than 30% of monthly income.")
-
-    if credit_score < 500:
-        risk_adjustment += 0.20
-        explanations.append("Very low credit score increased default risk.")
-    elif credit_score < 650:
-        risk_adjustment += 0.10
-        explanations.append("Below-average credit score slightly increased default risk.")
-
-    if missed_payments > 0:
-        missed_payment_adjustment = min(missed_payments * 0.10, 0.30)
-        risk_adjustment += missed_payment_adjustment
-        explanations.append(
-            f"{missed_payments} missed payment(s) increased default risk."
-        )
-
-    if repayment_delay_days > 30:
-        risk_adjustment += 0.25
-        explanations.append("Repayment delay above 30 days significantly increased risk.")
-    elif repayment_delay_days > 7:
-        risk_adjustment += 0.15
-        explanations.append("Repayment delay above 7 days increased risk.")
-    elif repayment_delay_days > 0:
-        risk_adjustment += 0.08
-        explanations.append("Minor repayment delay slightly increased risk.")
-
-    if len(explanations) == 0:
-        explanations.append("No additional business-rule adjustments were applied.")
-
-    # Advanced customer details
-    if age >= 60:
-        risk_adjustment += 0.05
-        explanations.append("Older customer age slightly increased default risk.")
-    elif age < 21:
-        risk_adjustment += 0.05
-        explanations.append("Very young customer age slightly increased default risk.")
-    
-    if employment_type == "Self-Employed":
-        risk_adjustment += 0.08
-        explanations.append("Self-employed status slightly increased default risk.")
-    elif employment_type == "Student":
-        risk_adjustment += 0.05
-        explanations.append("Student status slightly increased default risk.")
-    elif employment_type == "Unemployed":
-        risk_adjustment += 0.25
-        explanations.append("Unemployed status significantly increased default risk.")
-
-    if customer_segment == "High Risk":
-        risk_adjustment += 0.20
-        explanations.append("Customer segment is marked as High Risk.")
-    elif customer_segment == "Medium Risk":
-        risk_adjustment += 0.10
-        explanations.append("Customer segment is marked as Medium Risk.")
-
-    # Product category business rules
-
-    if product_category == "Electronics" and purchase_amount >= 1000:
-        risk_adjustment += 0.05
-        explanations.append(
-            "High-value electronics purchase slightly increased default risk."
-        )
-
-    elif product_category == "Home" and purchase_amount >= 800:
-        risk_adjustment += 0.03
-        explanations.append(
-            "High-value home product purchase slightly increased default risk."
-        )
-
-    else:
-        explanations.append(
-            f"Product category ({product_category}) did not trigger any additional business-rule adjustment."
-        )
-    
-    if location in ["India"]:
-        risk_adjustment += 0.03
-        explanations.append("Location-based risk adjustment was applied.")
-
-    # Transaction date logic
-    if transaction_date.month in [11, 12]:
-        risk_adjustment += 0.03
-        explanations.append("End-of-year transaction period slightly increased risk.")
-    
-    # FINAL probability and risk label
-    probability = min(base_probability + risk_adjustment, 0.99) 
     if probability < 0.30:
-        risk_label = "Low Risk"
-        risk_class = "risk-low"
-        recommendation = "Customer is likely safe for BNPL approval."
+        risk_label, risk_class = "Low Risk", "risk-low"
+        recommendation = "Low estimated risk. Standard checks apply."
     elif probability < 0.60:
-        risk_label = "Medium Risk"
-        risk_class = "risk-medium"
-        recommendation = "Customer requires additional review before approval."
+        risk_label, risk_class = "Medium Risk", "risk-medium"
+        recommendation = "Send to a credit analyst for review."
     else:
-        risk_label = "High Risk"
-        risk_class = "risk-high"
-        recommendation = "Customer has high default risk. Consider rejecting or lowering credit limit."
-        
-    
+        risk_label, risk_class = "High Risk", "risk-high"
+        recommendation = "High estimated risk. Review before extending more credit."
+
     with middle:
         with st.container(border=True):
 
@@ -660,10 +480,6 @@ if page in ["Dashboard", "Prediction", "Explainable AI"]:
                 unsafe_allow_html=True,
             )
 
-            st.caption(
-                f"Base Model: {base_probability*100:.2f}%   |   "
-                f"Business Rules: +{risk_adjustment*100:.2f}%"
-            )
 
             st.markdown("**Risk Level**")
 
@@ -683,11 +499,11 @@ if page in ["Dashboard", "Prediction", "Explainable AI"]:
 
             st.markdown("<br>", unsafe_allow_html=True)
 
-            st.markdown("**Adjustment Explanation**")
+            st.markdown("**Main reasons for this score**")
 
             st.markdown(
                 "<div class='recommend-box'>"
-                + "".join([f"• {e}<br>" for e in explanations])
+                + "".join(f"• {r['Feature Name']}: {r['Direction'].lower()}<br>" for _, r in impact_df.head(4).iterrows())
                 + "</div>",
                 unsafe_allow_html=True,
             )
@@ -761,32 +577,13 @@ if page in ["Dashboard", "Explainable AI"]:
         st.plotly_chart(fig_imp, use_container_width=True)
 
     with g2:
-        st.markdown("#### SHAP-Style Impact Explanation")
+        st.markdown("#### Why this customer got this score (SHAP)")
 
-        shap_df = importance_df.head(8).copy()
-        shap_df["Impact"] = shap_df["Importance"] * probability
-
-        lower_risk_features = [
-            "credit_score",
-            "monthly_income",
-            "app_usage_frequency"
-        ]
-
-        shap_df["Direction"] = np.where(
-            shap_df["Feature"].isin(lower_risk_features),
-            "Lower Risk",
-            "Higher Risk"
-        )
-
-        shap_df["Signed Impact"] = np.where(
-            shap_df["Direction"] == "Lower Risk",
-            -shap_df["Impact"],
-            shap_df["Impact"]
-        )
+        shap_df = impact_df.head(8)
 
         fig_shap = px.bar(
-            shap_df.sort_values("Signed Impact"),
-            x="Signed Impact",
+            shap_df.sort_values("Impact"),
+            x="Impact",
             y="Feature Name",
             orientation="h",
             color="Direction",
@@ -794,7 +591,7 @@ if page in ["Dashboard", "Explainable AI"]:
                 "Higher Risk": "#FF5A5F",
                 "Lower Risk": "#1D6BFF"
             },
-            title="Estimated Impact on Default Probability"
+            title="SHAP values for this customer"
         )
 
         fig_shap.add_vline(
@@ -805,7 +602,7 @@ if page in ["Dashboard", "Explainable AI"]:
         )
 
         fig_shap = style_chart(fig_shap, height=470, left_margin=170, bottom_margin=110)
-        fig_shap.update_xaxes(title_text="Impact on Default Probability")
+        fig_shap.update_xaxes(title_text="Effect on default risk (log-odds)")
         fig_shap.update_yaxes(title_text="")
 
         st.plotly_chart(fig_shap, use_container_width=True)
@@ -822,7 +619,7 @@ if page in ["Dashboard", "Explainable AI"]:
             font-size:14px;
         ">
         <b>Explanation:</b> Global Feature Importance shows which variables are most influential overall.
-        The SHAP-style chart shows whether the selected customer profile is pushed toward higher or lower default risk.
+        The SHAP chart shows how each value entered above moves this customer's risk up or down.
         </div>
         """,
         unsafe_allow_html=True
@@ -844,7 +641,7 @@ st.markdown(
         font-size:14px;
     ">
     This dashboard uses machine learning to predict BNPL default risk.
-    Model explanations are used to support decision-making, not as the only decision factor.
+    It is a portfolio demonstration on a sample dataset, not a lending tool, and should not decide anyone's credit.
     </div>
     """,
     unsafe_allow_html=True

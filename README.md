@@ -1,250 +1,109 @@
 # BNPL Credit Risk Dashboard
 
-A machine learning-powered dashboard for predicting **Buy Now Pay Later (BNPL) credit risk** using customer financial and behavioural data.
+Estimates how likely a Buy Now, Pay Later customer is to default, and shows which details drove each estimate.
 
-This project combines **Exploratory Data Analysis (EDA)**, **Machine Learning**, and an interactive **Streamlit dashboard** to help analyse repayment risk and customer profiles.
-
----
-
-## Live Demo
-
-https://bnpl-dashboard-quk85wuz7werjwk8jkkjsm.streamlit.app/
-
----
-
-## GitHub Repository
-
-https://github.com/nesaugust/bnpl-dashboard
-
----
-
-# Project Overview
-
-This project was developed to analyse customer repayment behaviour in BNPL services and predict the likelihood of credit default.
-
-The workflow includes:
-
-- Data cleaning & preprocessing
-- Exploratory Data Analysis (EDA)
-- Feature engineering
-- Machine learning model development
-- Model evaluation & selection
-- Interactive dashboard deployment
-
-The final dashboard allows users to:
-
-- Predict customer credit risk
-- Analyse financial behaviour
-- Explore repayment trends
-- Visualise important risk indicators
-- Understand feature importance using SHAP-style explanations
-
----
-
-# Dataset Features
-
-The dataset contains customer demographic, financial, and repayment-related information such as:
-
-- Age
-- Monthly Income
-- Credit Score
-- Purchase Amount
-- BNPL Installments
-- Repayment Delay Days
-- Employment Type
-- Product Category
-- Customer Segment
-- Previous Defaults
-- Spending Behaviour
-
----
-
-# Technologies Used
-
-- Python
-- Pandas
-- NumPy
-- Scikit-learn
-- XGBoost
-- Plotly
-- Matplotlib
-- Seaborn
-- Streamlit
-- Joblib
-
----
-
-# Machine Learning Workflow
-
-## 1. Data Preprocessing
-
-The preprocessing stage included:
-
-- Handling missing values
-- One-hot encoding categorical variables
-- Feature engineering from transaction dates
-- Converting boolean variables
-- Removing unnecessary ID columns
-
-The machine learning pipeline was built using Scikit-learn and XGBoost. :contentReference[oaicite:0]{index=0}
-
----
-
-## 2. Exploratory Data Analysis (EDA)
-
-EDA was conducted to identify:
-
-- Customer repayment patterns
-- Income distribution
-- Default behaviour
-- Correlation between financial variables
-- High-risk customer segments
-
-Visualisations include:
-
-- Distribution plots
-- Correlation heatmaps
-- Risk segmentation charts
-- Feature importance analysis
-
----
-
-## 3. Model Development
-
-Several machine learning models were tested and compared, including:
-
-- Logistic Regression
-- Random Forest
-- Gradient Boosting
-- AdaBoost
-- XGBoost
-- Neural Network
-
-Models were evaluated using:
-
-- Accuracy
-- Precision
-- Recall
-- F1 Score
-- ROC-AUC
-
-The best-performing model was selected automatically based on ROC-AUC score and saved as:
-
-```bash
-best_bnpl_model.pkl
-```
-
-The pipeline also saves:
-
-```bash
-feature_columns.json
-model_results.csv
-```
-
----
-
-# Dashboard Features
-
-The Streamlit dashboard includes:
-
-- Credit risk prediction
-- Interactive customer input filters
-- Risk probability scoring
-- Global feature importance
-- SHAP-style explanation charts
-- Financial analytics visualisations
-- Responsive modern UI design
-
----
-
-# Project Structure
-
-```bash
-bnpl-dashboard/
-│
-├── app.py
-├── best_bnpl_model.pkl
-├── feature_columns.json
-├── model_results.csv
-├── requirements.txt
-├── README.md
-│
-├── notebooks/
-│   └── Eda_Ml Model.ipynb
-│
-├── models/
-│   └── final_model_selection.py
-│
-└── dataset/
-    └── BNPL_dataset.csv
-```
-
----
-
-# Installation
-
-Clone the repository:
-
-```bash
-git clone https://github.com/nesaugust/bnpl-dashboard.git
-```
-
-Move into the project folder:
-
-```bash
-cd bnpl-dashboard
-```
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-Run the Streamlit dashboard:
-
-```bash
-streamlit run app.py
-```
-
----
-
-# Dashboard Preview
+[Live dashboard](https://bnpl-dashboard-quk85wuz7werjwk8jkkjsm.streamlit.app/) · Python, XGBoost, scikit-learn, Streamlit
 
 ![Dashboard](dashboard.png)
 
----
+## 1. The problem
 
-# Future Improvements
+BNPL lenders approve small loans quickly. Two mistakes cost money: extending credit to someone who will default, and turning away someone who would have paid. A credit analyst needs a risk estimate they can question, not only a score.
 
-Potential future enhancements include:
+**Question:** how well can default be predicted for an existing customer, and how much of that depends on repayment behaviour that is unknown at application?
 
-- Real-time API integration
-- Advanced explainable AI visualisations
-- Fraud detection module
-- Customer segmentation clustering
-- Cloud deployment optimisation
-- Time-series repayment forecasting
+## 2. The data
 
----
+`dataset/BNPL_dataset.csv` has 10,345 customers and 17 columns covering income, credit score, purchase, instalments, repayment delays, missed payments and a default flag. 39.1% of customers defaulted.
 
-# Learning Outcomes
+That default rate is far higher than a real lender would accept, and several columns follow exact formulas. The dataset looks simulated, so the results show method rather than real-world performance.
 
-Through this project, I gained practical experience in:
+## 3. Data cleaning
 
-- End-to-end machine learning workflow
-- Financial risk analytics
-- Exploratory data analysis
-- Feature engineering
-- Model evaluation and comparison
-- Dashboard development using Streamlit
-- Explainable AI concepts
-- Machine learning deployment
+The file has no missing values or duplicate customers, so the work was deciding what the model should not see:
 
----
+| Removed | Reason |
+|---|---|
+| `risk_score` | Exactly `340 − 0.4 × credit_score + 20 × missed_payments + 2 × repayment_delay_days`, floored at 0. It adds nothing new. |
+| `customer_segment` | A risk label derived from other fields |
+| `age`, `location` | Raise fairness concerns, and removing them does not reduce ROC-AUC |
+| `transaction_date` | Day, month and year numbers have no clear link to risk |
+| `user_id` | Identifier |
 
-# Author
+Employment type and product category are one-hot encoded. Training and the dashboard call the same `build_features` function, so they cannot prepare data differently.
 
-Agnes Jeni  
+## 4. Data validation
 
-GitHub: https://github.com/nesaugust
+`bnpl/data.py` runs 16 checks before training and stops if any fail. They cover missing values, unique customers, valid categories, sensible ranges (for example, credit score from 300 to 850), and the two formulas found in the data.
+
+## 5. Modelling
+
+1. Hold out 20% of customers as a test set.
+2. Compare six models with 5-fold cross-validation on the other 80%.
+3. Choose a decision threshold from the training folds that catches about 80% of defaults.
+4. Score the test set once.
+
+<!-- RESULTS:START -->
+| Model | ROC-AUC (5-fold mean ± SD) |
+|---|---:|
+| **XGBoost (used)** | 0.7624 ± 0.0080 |
+| AdaBoost | 0.7609 ± 0.0081 |
+| Gradient Boosting | 0.7605 ± 0.0054 |
+| Random Forest | 0.7544 ± 0.0107 |
+| Neural Network | 0.7504 ± 0.0090 |
+| Logistic Regression | 0.7338 ± 0.0054 |
+
+Held-out test set, 2,069 customers (39.1% default rate overall):
+
+| Decision threshold | ROC-AUC | Accuracy | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|
+| 0.50 (default) | 0.7779 | 0.726 | 0.775 | 0.422 | 0.546 |
+| 0.37 (set for 80% recall) | 0.7779 | 0.633 | 0.519 | 0.804 | 0.631 |
+
+Using only information known **before** the first repayment, the same model scores 0.7053 in cross-validation.
+<!-- RESULTS:END -->
+
+**What this means**
+
+- XGBoost, AdaBoost and Gradient Boosting are within fold-to-fold noise of each other. XGBoost is used because it provides exact SHAP explanations.
+- Lowering the threshold catches far more defaults, but about half of the flagged customers would have paid. The right balance depends on the cost of each mistake.
+- Part of the signal comes from repayment behaviour (ROC-AUC falls from 0.76 to 0.71 without it), so this suits monitoring existing customers better than approving new ones.
+
+## 6. The final product
+
+A Streamlit dashboard where a user can:
+
+- see portfolio figures and default patterns;
+- enter a customer's details and get a default probability and risk band;
+- see SHAP values showing how each detail raised or lowered that customer's risk.
+
+It is a demonstration, not a lending tool.
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+python -m bnpl.train        # validate, train, evaluate, refresh this README
+streamlit run app.py
+python -m pytest            # needs: pip install pytest
+```
+
+GitHub Actions repeats the validation, training and tests on every push.
+
+```text
+bnpl/data.py            loading, validation, features
+bnpl/train.py           model comparison, threshold, evaluation
+app.py                  dashboard
+models/                 trained model
+reports/metrics.json    every result shown above
+tests/                  data, feature and dashboard tests
+notebooks/              original exploration
+```
+
+## Limitations and next steps
+
+- Confirm the method on real repayment data, with a split by date.
+- Calibrate probabilities before using them to price or limit credit.
+- Check error rates across customer groups.
+
+**Author:** Agnes Jeni Makay · [LinkedIn](https://www.linkedin.com/in/agnes-makay) · [Portfolio](https://nesaugust.github.io/)

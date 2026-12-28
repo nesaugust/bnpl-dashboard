@@ -1,0 +1,101 @@
+{
+  "rows": 10345,
+  "test_rows": 2069,
+  "default_rate": 0.3905,
+  "final_model": "XGBoost",
+  "features": [
+    "monthly_income",
+    "credit_score",
+    "purchase_amount",
+    "bnpl_installments",
+    "repayment_delay_days",
+    "missed_payments",
+    "app_usage_frequency",
+    "debt_to_income_ratio",
+    "employment_type_Self-Employed",
+    "employment_type_Student",
+    "employment_type_Unemployed",
+    "product_category_Electronics",
+    "product_category_Fashion",
+    "product_category_Home",
+    "product_category_Sports"
+  ],
+  "cross_validation": {
+    "XGBoost": {
+      "mean": 0.7624,
+      "sd": 0.008
+    },
+    "AdaBoost": {
+      "mean": 0.7609,
+      "sd": 0.0081
+    },
+    "Gradient Boosting": {
+      "mean": 0.7605,
+      "sd": 0.0054
+    },
+    "Random Forest": {
+      "mean": 0.7544,
+      "sd": 0.0107
+    },
+    "Neural Network": {
+      "mean": 0.7504,
+      "sd": 0.009
+    },
+    "Logistic Regression": {
+      "mean": 0.7338,
+      "sd": 0.0054
+    }
+  },
+  "application_time_cv_auc": {
+    "mean": 0.7053,
+    "sd": 0.0087
+  },
+  "test_default": {
+    "threshold": 0.5,
+    "roc_auc": 0.7779,
+    "pr_auc": 0.7075,
+    "accuracy": 0.7264,
+    "precision": 0.775,
+    "recall": 0.422,
+    "f1": 0.5465,
+    "confusion_matrix": {
+      "tn": 1162,
+      "fp": 99,
+      "fn": 467,
+      "tp": 341
+    }
+  },
+  "test_tuned": {
+    "threshold": 0.372,
+    "roc_auc": 0.7779,
+    "pr_auc": 0.7075,
+    "accuracy": 0.6327,
+    "precision": 0.5192,
+    "recall": 0.8045,
+    "f1": 0.6311,
+    "confusion_matrix": {
+      "tn": 659,
+      "fp": 602,
+      "fn": 158,
+      "tp": 650
+    }
+  },
+  "validation": {
+    "no missing values": true,
+    "user_id is unique": true,
+    "target is 0 or 1": true,
+    "transaction dates parse": true,
+    "debt_to_income_ratio = purchase_amount / monthly_income": true,
+    "risk_score matches its formula": true,
+    "employment_type has only known categories": true,
+    "product_category has only known categories": true,
+    "age is within 18 to 100": true,
+    "monthly_income is within 1 to any": true,
+    "credit_score is within 300 to 850": true,
+    "purchase_amount is within 0 to any": true,
+    "bnpl_installments is within 1 to 24": true,
+    "repayment_delay_days is within 0 to any": true,
+    "missed_payments is within 0 to any": true,
+    "debt_to_income_ratio is within 0 to any": true
+  }
+}
